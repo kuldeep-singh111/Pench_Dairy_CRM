@@ -5,17 +5,15 @@ const {
   getLowStockProducts,
   getActiveSubscriptions,
   getTopAndLowestProducts,
+  getPendingPayments,
+  getNewOnboardCustomers,
 } = require("../controllers/dashboardController");
 
-// Sales Routes
 router.get("/total-sales", TotalSales);
-
 router.get("/top-lowest/product", getTopAndLowestProducts);
-
-// Inventory Routes
 router.get("/inventory/low-stock", getLowStockProducts);
-
-// Customer Routes
-router.get("/customers/active-subscriptions", getActiveSubscriptions);
+router.get("/active-subscriptions", getActiveSubscriptions);
+router.get("/payments/pending", getPendingPayments);
+router.get("/new-onboard", getNewOnboardCustomers);
 
 module.exports = router;

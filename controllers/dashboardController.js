@@ -2,30 +2,30 @@ const DeliveryHistory = require("../models/delhiveryHistory");
 const Payment = require("../models/paymentModel");
 const catchAsync = require("../middlewares/catchAsyncErrors");
 const ErrorHandler = require("../utils/errorhendler");
-const Product = require("../models/productModel")
-const Customer = require("../models/coustomerModel")
+const Product = require("../models/productModel");
+const Customer = require("../models/coustomerModel");
 const { formatDate, normalizeDate } = require("../utils/dateUtils");
-
+const { checkSubscriptionStatus } = require("../helper/helperFuctions");
 
 exports.TotalSales = catchAsync(async (req, res, next) => {
   const { page = 1, limit = 10 } = req.query;
   const skip = (page - 1) * limit;
 
   //  Total Delivered Records
-  const totalRecords = await DeliveryHistory.countDocuments({ status: "Delivered" });
+  const totalRecords = await DeliveryHistory.countDocuments({
+    status: "Delivered",
+  });
 
   if (totalRecords === 0) {
     return next(new ErrorHandler("No delivered sales found", 404));
   }
 
-
   const deliveries = await DeliveryHistory.find({ status: "Delivered" })
-    .populate({ path: "customer", select: "name phoneNumber address createdAt" })
-    .populate({ path: "products.product", select: "productName productCode size price" })
+    .populate("customer", "name phoneNumber address createdAt")
+    .populate("products.product", "productName productCode size price")
     .sort({ date: -1 })
     .skip(skip)
     .limit(parseInt(limit));
-
 
   const salesData = await Promise.all(
     deliveries.map(async (delivery) => {
@@ -53,7 +53,6 @@ exports.TotalSales = catchAsync(async (req, res, next) => {
         .sort({ createdAt: -1 })
         .select("paymentMethod status paidAmount");
 
-
       const products = delivery.products.map((item) => {
         const product = item.product;
         const price = Number(product?.price || item.price || 0);
@@ -69,7 +68,6 @@ exports.TotalSales = catchAsync(async (req, res, next) => {
           total,
         };
       });
-
 
       const deliveryTotal = products.reduce((sum, p) => sum + p.total, 0);
 
@@ -91,12 +89,14 @@ exports.TotalSales = catchAsync(async (req, res, next) => {
     })
   );
 
-  // grand total amount 
+  const grandTotalAmount = salesData.reduce(
+    (sum, record) => sum + (record.totalAmount || 0),
+    0
+  );
 
-  const grandTotalAmount = salesData.reduce((sum, record) => sum + (record.totalAmount || 0), 0);
-
-
-  const allDeliveries = await DeliveryHistory.find({ status: "Delivered" }).populate("products.product");
+  const allDeliveries = await DeliveryHistory.find({
+    status: "Delivered",
+  }).populate("products.product");
 
   let totalProductsDelivered = 0;
   allDeliveries.forEach((d) => {
@@ -106,8 +106,6 @@ exports.TotalSales = catchAsync(async (req, res, next) => {
   });
 
   const totalDeliveries = allDeliveries.length;
-
-
   const totalPages = Math.ceil(totalRecords / limit);
 
   res.status(200).json({
@@ -131,13 +129,7 @@ exports.TotalSales = catchAsync(async (req, res, next) => {
   });
 });
 
-
-
-
-
-
 //  Get Low Stock Products (stock < 10)
-
 exports.getLowStockProducts = catchAsync(async (req, res, next) => {
   const products = await Product.find(
     { stock: { $lt: 10 } },
@@ -155,18 +147,12 @@ exports.getLowStockProducts = catchAsync(async (req, res, next) => {
   });
 });
 
-
-
-
-// 3. Get Active Subscriptions 
+// 3. Get Active Subscriptions
 exports.getActiveSubscriptions = catchAsync(async (req, res, next) => {
   const { customerId } = req.query;
-
-
   const match = {};
+
   if (customerId) match._id = customerId;
-
-
   const customers = await Customer.find(match)
     .select("name phoneNumber address userProfile products")
     .populate({
@@ -180,9 +166,7 @@ exports.getActiveSubscriptions = catchAsync(async (req, res, next) => {
   }
 
   const subscriptions = [];
-
   for (const c of customers) {
-
     if (!Array.isArray(c.products) || c.products.length === 0) {
       subscriptions.push({
         id: c._id,
@@ -203,27 +187,8 @@ exports.getActiveSubscriptions = catchAsync(async (req, res, next) => {
       continue;
     }
 
-
     for (const p of c.products) {
-      if (!p || !p.product) {
-        subscriptions.push({
-          id: c._id,
-          fullName: c.name,
-          phoneNumber: c.phoneNumber,
-          address: c.address,
-          userProfile: c.userProfile,
-          productType: "N/A",
-          productSize: "N/A",
-          productCode: "N/A",
-          quantity: 0,
-          startDate: null,
-          endDate: null,
-          subscription: "N/A",
-          deliveryDays: [],
-          status: "Inactive",
-        });
-        continue;
-      }
+      const status = checkSubscriptionStatus(p);
 
       subscriptions.push({
         id: c._id,
@@ -231,15 +196,15 @@ exports.getActiveSubscriptions = catchAsync(async (req, res, next) => {
         phoneNumber: c.phoneNumber,
         address: c.address,
         userProfile: c.userProfile,
-        productType: p.product.productName,
-        productSize: p.product.size,
-        productCode: p.product.productCode,
+        productType: p.product?.productName || "N/A",
+        productSize: p.product?.size || "N/A",
+        productCode: p.product?.productCode || "N/A",
         quantity: p.quantity,
         startDate: p.startDate ? formatDate(p.startDate) : null,
         endDate: p.endDate ? formatDate(p.endDate) : null,
         subscription: p.subscriptionPlan,
         deliveryDays: p.deliveryDays,
-        status: "Active",
+        status,
       });
     }
   }
@@ -254,10 +219,6 @@ exports.getActiveSubscriptions = catchAsync(async (req, res, next) => {
     data: subscriptions,
   });
 });
-
-
-
-
 
 // 5. Get Top &lowest Products by Sales
 
@@ -280,26 +241,26 @@ exports.getTopAndLowestProducts = catchAsync(async (req, res, next) => {
     {
       $group: {
         _id: "$products.product",
-        totalQuantity: { $sum: "$products.quantity" }
-      }
+        totalQuantity: { $sum: "$products.quantity" },
+      },
     },
     {
       $lookup: {
         from: "products",
         localField: "_id",
         foreignField: "_id",
-        as: "productInfo"
-      }
+        as: "productInfo",
+      },
     },
     { $unwind: "$productInfo" },
     {
       $project: {
         productName: "$productInfo.productName",
         productCode: "$productInfo.productCode",
-        totalQuantity: 1
-      }
+        totalQuantity: 1,
+      },
     },
-    { $sort: { totalQuantity: -1 } } // Descending for top products
+    { $sort: { totalQuantity: -1 } }, // Descending for top products
   ]);
 
   if (!productAggregation || productAggregation.length === 0) {
@@ -312,16 +273,198 @@ exports.getTopAndLowestProducts = catchAsync(async (req, res, next) => {
   res.status(200).json({
     success: true,
     data: {
-      topProduct: topProduct ? {
-        productName: topProduct.productName,
-        productCode: topProduct.productCode,
-        count: topProduct.totalQuantity
-      } : null,
-      lowestProduct: lowestProduct ? {
-        productName: lowestProduct.productName,
-        productCode: lowestProduct.productCode,
-        count: lowestProduct.totalQuantity
-      } : null
-    }
+      topProduct: topProduct
+        ? {
+            productName: topProduct.productName,
+            productCode: topProduct.productCode,
+            count: topProduct.totalQuantity,
+          }
+        : null,
+      lowestProduct: lowestProduct
+        ? {
+            productName: lowestProduct.productName,
+            productCode: lowestProduct.productCode,
+            count: lowestProduct.totalQuantity,
+          }
+        : null,
+    },
+  });
+});
+
+// 📌 Get Delivery History with Customer-level Pending Amount
+// exports.getPendingPayments = catchAsync(async (req, res, next) => {
+//   const { page = 1, limit = 10 } = req.query;
+//   const skip = (page - 1) * limit;
+
+//   // 🔹 Delivery fetch with customer + product details
+//   const deliveries = await DeliveryHistory.find()
+//     .populate("customer", "name phoneNumber")
+//     .populate("products.product", "productName size")
+//     .sort({ date: -1 })
+//     .skip(skip)
+//     .limit(parseInt(limit))
+//     .lean();
+
+//   if (!deliveries || deliveries.length === 0) {
+//     return next(new ErrorHandler("No delivery history found", 404));
+//   }
+
+//   // 🔹 Grouping by customer
+//   const customerMap = new Map();
+
+//   deliveries.forEach((delivery) => {
+//     const customerId = delivery.customer?._id?.toString();
+//     if (!customerId) return;
+
+//     if (!customerMap.has(customerId)) {
+//       customerMap.set(customerId, {
+//         customerId,
+//         customerName: delivery.customer?.name || "Unknown",
+//         phoneNumber: delivery.customer?.phoneNumber || "N/A",
+//         totalDelivered: 0,
+//         totalPaid: 0,
+//         pendingAmount: 0,
+//         deliveries: [],
+//       });
+//     }
+
+//     let customerData = customerMap.get(customerId);
+
+//     // Aggregate amounts
+//     const deliveryTotal = delivery.products.reduce(
+//       (sum, p) => sum + (p.totalPrice || 0),
+//       0
+//     );
+//     const paid = delivery.amountPaid || 0;
+
+//     customerData.totalDelivered += deliveryTotal;
+//     customerData.totalPaid += paid;
+//     customerData.pendingAmount =
+//       customerData.totalDelivered - customerData.totalPaid;
+
+//     // Save delivery detail for reference
+//     customerData.deliveries.push({
+//       date: delivery.date,
+//       products: delivery.products.map((p) => ({
+//         productName: p.product?.productName || "N/A",
+//         size: p.product?.size || "N/A",
+//         quantity: p.quantity,
+//         totalPrice: p.totalPrice || 0,
+//       })),
+//       amountPaid: delivery.amountPaid || 0,
+//     });
+//   });
+
+//   // 🔹 Convert Map → Array
+//   const response = Array.from(customerMap.values());
+
+//   res.status(200).json({
+//     success: true,
+//     count: response.length,
+//     data: response,
+//     pagination: {
+//       currentPage: parseInt(page),
+//       limit: parseInt(limit),
+//     },
+//   });
+// });
+
+exports.getPendingPayments = catchAsync(async (req, res, next) => {
+  const { page = 1, limit = 10 } = req.query;
+  const skip = (page - 1) * limit;
+
+  const deliveries = await DeliveryHistory.find()
+    .populate("customer", "name phoneNumber")
+    .populate("products.product", "productName size")
+    .sort({ date: -1 })
+    .skip(skip)
+    .limit(parseInt(limit))
+    .lean();
+
+  if (!deliveries || deliveries.length === 0) {
+    return next(new ErrorHandler("No delivery history found", 404));
+  }
+
+  const response = deliveries
+    .map((delivery, index) => {
+      return delivery.products.map((p) => {
+        const pendingAmount = (p.totalPrice || 0) - (delivery.amountPaid || 0);
+
+        return {
+          srNo: skip + index + 1,
+          customerName: delivery.customer?.name || "Unknown",
+          productName: p.product?.productName || "N/A",
+          productSize: p.product?.size || "N/A",
+          quantity: p.quantity,
+          pendingAmount,
+          date: delivery.date,
+        };
+      });
+    })
+    .flat();
+
+  res.status(200).json({
+    success: true,
+    count: response.length,
+    data: response,
+    pagination: {
+      currentPage: parseInt(page),
+      limit: parseInt(limit),
+    },
+  });
+});
+
+// 📌 Get New Onboard Customers (first delivery)
+exports.getNewOnboardCustomers = catchAsync(async (req, res, next) => {
+  const { page = 1, limit = 10 } = req.query;
+  const skip = (page - 1) * limit;
+
+  const deliveries = await DeliveryHistory.aggregate([
+    {
+      $sort: { date: 1 },
+    },
+    {
+      $group: {
+        _id: "$customer",
+        firstDelivery: { $first: "$$ROOT" },
+      },
+    },
+    { $skip: skip },
+    { $limit: parseInt(limit) },
+  ]);
+
+  if (!deliveries || deliveries.length === 0) {
+    return next(new ErrorHandler("No onboard customers found", 404));
+  }
+
+  // 🔹 Populate customer + product
+  const populated = await DeliveryHistory.populate(deliveries, [
+    { path: "firstDelivery.customer", select: "name" },
+    { path: "firstDelivery.products.product", select: "productName size" },
+  ]);
+
+  // 🔹 Response format
+  const response = populated
+    .map((d) => {
+      const delivery = d.firstDelivery;
+
+      return delivery?.products?.map((p) => ({
+        customerName: delivery.customer?.name || "Unknown",
+        productType: p.product?.productName || "N/A",
+        productSize: p.product?.size || "N/A",
+        quantity: p.quantity,
+        date: delivery.date,
+      }));
+    })
+    .flat();
+
+  res.status(200).json({
+    success: true,
+    count: response.length,
+    data: response,
+    pagination: {
+      currentPage: parseInt(page),
+      limit: parseInt(limit),
+    },
   });
 });
